@@ -1269,12 +1269,12 @@ impl Laser {
         }
     }
 
-    pub fn move_panel(&mut self, ui: &mut egui::Ui, bed: (f64, f64), units: Units, y_up: bool) {
+    /// `axes` is how positions are shown (see `BurnCraftApp::display_axes`).
+    pub fn move_panel(&mut self, ui: &mut egui::Ui, bed: (f64, f64), units: Units, axes: MachineConfig) {
         let connected = self.device.connected;
         if let Some(s) = &self.device.state {
-            let p = self.machine(bed).to_design((s.x, s.y));
-            let y = if y_up { bed.1 - p.y } else { p.y };
-            ui.monospace(format!("X {}  Y {}   {}", units.format(p.x), units.format(y), s.state));
+            let (x, y) = axes.to_machine(self.machine(bed).to_design((s.x, s.y)));
+            ui.monospace(format!("X {}  Y {}   {}", units.format(x), units.format(y), s.state));
         } else {
             ui.weak("Position unknown");
         }
@@ -1307,11 +1307,8 @@ impl Laser {
                 units.drag(ui, &mut self.goto.0, -5000.0..=5000.0);
                 ui.label("Y");
                 units.drag(ui, &mut self.goto.1, -5000.0..=5000.0);
-                if ui.button("Go").clicked() {
-                    let y = if y_up { bed.1 - self.goto.1 } else { self.goto.1 };
-                    if !self.move_to_design(bed, Point::new(self.goto.0, y)) {
-                        self.device.message = Some("That's outside the work area: the head went to the nearest edge instead".into());
-                    }
+                if ui.button("Go").clicked() && !self.move_to_design(bed, axes.to_design(self.goto)) {
+                    self.device.message = Some("That's outside the work area: the head went to the nearest edge instead".into());
                 }
             });
             ui.horizontal(|ui| {
@@ -1326,9 +1323,8 @@ impl Laser {
                     self.device.send(DeviceCmd::MoveTo(x, y, self.settings.rapid_speed));
                 }
                 if let Some((x, y)) = self.settings.user_origin {
-                    let p = self.machine(bed).to_design((x, y));
-                    let yd = if y_up { bed.1 - p.y } else { p.y };
-                    ui.weak(format!("at X {} Y {}", units.format(p.x), units.format(yd)));
+                    let (x, y) = axes.to_machine(self.machine(bed).to_design((x, y)));
+                    ui.weak(format!("at X {} Y {}", units.format(x), units.format(y)));
                 }
             });
             if self.settings.controller == ControllerKind::Grbl && ui.button("Unlock ($X)").on_hover_text("Clear an alarm lock").clicked() {

@@ -18,6 +18,8 @@ pub enum Command {
     Open,
     Save,
     SaveAs,
+    /// Save, then offer the file to a phone or tablet on the same network by QR code.
+    ShareToDevice,
     Import,
     ExportSvg,
     ExportDxf,
@@ -129,6 +131,7 @@ impl Command {
             Open => "Open…".into(),
             Save => "Save".into(),
             SaveAs => "Save As…".into(),
+            ShareToDevice => "Share to Device…".into(),
             Import => "Import…".into(),
             ExportSvg => "Export SVG…".into(),
             ExportDxf => "Export DXF…".into(),
@@ -342,7 +345,7 @@ impl BurnCraftApp {
             UnclipImage => self.selection.iter().filter_map(|id| self.doc.shape(*id)).any(|s| matches!(&s.kind, ShapeKind::Image { clip: Some(_), .. })),
             SaveGcode => self.laser.settings.controller == crate::laser::ControllerKind::Grbl && !self.doc.shapes.is_empty(),
             MachineSettings => self.laser.settings.controller == crate::laser::ControllerKind::Grbl && self.laser.settings.dialect.is_grbl(),
-            New | Open | Save | SaveAs | Import | Barcode | MaterialTest | BoxGenerator | RotarySetup | Preview | RunInSections | ZoomToBed | ProductionQueue | PixScan => true,
+            New | Open | Save | SaveAs | ShareToDevice | Import | Barcode | MaterialTest | BoxGenerator | RotarySetup | Preview | RunInSections | ZoomToBed | ProductionQueue | PixScan => true,
         }
     }
 
@@ -384,6 +387,7 @@ impl BurnCraftApp {
             Open => self.open(),
             Save => self.save(false),
             SaveAs => self.save(true),
+            ShareToDevice => self.share_to_device(),
             Import => self.import(),
             ExportSvg => self.export_svg(),
             ExportDxf => self.export_dxf(),

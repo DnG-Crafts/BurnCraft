@@ -843,6 +843,7 @@ dependencies = [
  "chrono",
  "eframe",
  "image",
+ "qrcode",
  "rfd",
  "serde",
  "serde_json",

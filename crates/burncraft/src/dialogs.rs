@@ -1156,7 +1156,7 @@ impl SectionsDialog {
                 ui.label("Section height / feed");
                 ui.add(egui::DragValue::new(&mut self.height).range(1.0..=max_height).speed(0.5).suffix(" mm"));
                 ui.end_row();
-                ui.label("Start at bed Y");
+                ui.label("Start below bed top");
                 ui.add(egui::DragValue::new(&mut self.bed_top).range(0.0..=bed.1 / 2.0).speed(0.2).suffix(" mm"));
                 ui.end_row();
                 ui.checkbox(&mut self.marks, "Registration marks");
@@ -1171,7 +1171,7 @@ impl SectionsDialog {
                     for k in 0..plan.count {
                         let (y0, y1) = plan.band(k);
                         ui.label(if self.done.contains(&k) { format!("{} (sent)", k + 1) } else { format!("{}", k + 1) });
-                        ui.label(format!("Y {:.1} – {:.1}", y0, y1.min(b.y)));
+                        ui.label(format!("{:.1} – {:.1} mm", y0, y1.min(b.y))).on_hover_text("The part of the design in this section, measured down from the top of the bed");
                         if ui.button("Preview").clicked() {
                             out = Some(SectionAction::Preview(k));
                         }
@@ -1187,7 +1187,7 @@ impl SectionsDialog {
             });
             if self.marks && plan.count > 1 {
                 ui.weak(format!(
-                    "After each section, feed the material {:.1} mm so the crosses sit at bed Y {:.1}.\nFrame the next section to check before starting.",
+                    "After each section, feed the material {:.1} mm so the crosses sit {:.1} mm below the top of the bed.\nFrame the next section to check before starting.",
                     plan.height, self.bed_top
                 ));
             } else {

@@ -4,6 +4,7 @@ use crate::units::Units;
 use bc_doc::{Document, ImageAdjust, Shape, ShapeKind};
 use bc_geom::nodes::{self, Handle, HandleKind};
 use bc_geom::{Affine, BezPath, PathEl, Point, Rect, Vec2};
+use bc_job::{MachineConfig, OriginCorner};
 use eframe::egui::{self, Color32, Key, Pos2, Sense, Stroke, StrokeKind};
 use std::collections::{BTreeSet, HashMap};
 
@@ -300,8 +301,9 @@ pub struct Canvas {
     pub polygon_sides: u32,
     /// Inner radius of new stars, as a fraction of the outer radius.
     pub star_ratio: f64,
-    /// Show Y increasing upwards from the bottom of the bed (labels only; data is unchanged).
-    pub y_up: bool,
+    /// Where X and Y are counted from (labels and the grid only; data is unchanged):
+    /// `to_machine` turns a document point into the numbers shown.
+    pub axes: MachineConfig,
     /// Which drag operations the selection handles allow.
     pub allow_move: bool,
     pub allow_size: bool,
@@ -366,7 +368,7 @@ impl Default for Canvas {
             units: Units::Millimetres,
             polygon_sides: 6,
             star_ratio: 0.5,
-            y_up: true,
+            axes: MachineConfig { bed: Document::default().bed_size, origin: OriginCorner::BottomLeft, rapid_speed: 0.0 },
             allow_move: true,
             allow_size: true,
             allow_rotate: true,
@@ -602,7 +604,8 @@ impl Canvas {
         }
         if self.snap_to_grid && self.grid_mm > 0.0 {
             let g = self.grid_mm;
-            Point::new((p.x / g).round() * g, (p.y / g).round() * g)
+            let (x, y) = self.axes.to_machine(p);
+            self.axes.to_design(((x / g).round() * g, (y / g).round() * g))
         } else {
             p
         }
@@ -1024,7 +1027,7 @@ impl Canvas {
             painter.line_segment([c - egui::vec2(0.0, 10.0), c + egui::vec2(0.0, 10.0)], red);
         }
         if self.show_rulers {
-            self.draw_rulers(&painter, rect, doc.bed_size.1, hover_doc, ui.visuals());
+            self.draw_rulers(&painter, rect, hover_doc, ui.visuals());
         }
 
         (actions, hover_doc, response)
@@ -1489,8 +1492,8 @@ impl Canvas {
 
     fn measure_text(&self, a: Point, b: Point) -> String {
         let d = b - a;
-        let dy = if self.y_up { -d.y } else { d.y };
-        format!("{} (ΔX {}, ΔY {}) at {:.1}°", self.units.format(d.hypot()), self.units.format(d.x), self.units.format(dy), (-d.y).atan2(d.x).to_degrees())
+        let (from, to) = (self.axes.to_machine(a), self.axes.to_machine(b));
+        format!("{} (ΔX {}, ΔY {}) at {:.1}°", self.units.format(d.hypot()), self.units.format(to.0 - from.0), self.units.format(to.1 - from.1), (-d.y).atan2(d.x).to_degrees())
     }
 
     fn measure_tool(&mut self, response: &egui::Response, pointer: Option<Point>, actions: &mut Vec<CanvasAction>) {
@@ -1831,28 +1834,30 @@ impl Canvas {
         let (w, h) = doc.bed_size;
         let bed = egui::Rect::from_two_pos(self.view.to_screen(origin, Point::ORIGIN), self.view.to_screen(origin, Point::new(w, h)));
         painter.rect_filled(bed, 0.0, colors.bed);
-        // Grid: every `grid_mm`, thinned out when lines would be closer than 6 px.
+        // Grid: every `grid_mm` from the corner positions are counted from, thinned out when lines
+        // would be closer than 6 px.
         let mut step = self.grid_mm.max(0.1);
         while step * (self.view.zoom as f64) < 6.0 {
             step *= 2.0;
         }
         let grid = Stroke::new(1.0, colors.grid);
-        let mut x = 0.0;
-        while x <= w {
-            painter.line_segment([self.view.to_screen(origin, Point::new(x, 0.0)), self.view.to_screen(origin, Point::new(x, h))], grid);
-            x += step;
-        }
-        let mut y = 0.0;
-        while y <= h {
-            painter.line_segment([self.view.to_screen(origin, Point::new(0.0, y)), self.view.to_screen(origin, Point::new(w, y))], grid);
-            y += step;
+        let mut d = 0.0;
+        while d <= w.max(h) {
+            let at = self.axes.to_design((d, d));
+            if d <= w {
+                painter.line_segment([self.view.to_screen(origin, Point::new(at.x, 0.0)), self.view.to_screen(origin, Point::new(at.x, h))], grid);
+            }
+            if d <= h {
+                painter.line_segment([self.view.to_screen(origin, Point::new(0.0, at.y)), self.view.to_screen(origin, Point::new(w, at.y))], grid);
+            }
+            d += step;
         }
         painter.rect_stroke(bed, 0.0, Stroke::new(1.5, colors.border), StrokeKind::Outside);
     }
 
-    /// Rulers on all four edges, in the display units (Y counted up from the bed bottom when `y_up`),
-    /// with a cursor marker.
-    fn draw_rulers(&self, painter: &egui::Painter, rect: egui::Rect, bed_height: f64, hover: Option<Point>, visuals: &egui::Visuals) {
+    /// Rulers on all four edges, in the display units and counted from the corner `axes` says, with
+    /// a cursor marker.
+    fn draw_rulers(&self, painter: &egui::Painter, rect: egui::Rect, hover: Option<Point>, visuals: &egui::Visuals) {
         let origin = rect.min;
         let bg = visuals.panel_fill;
         let ink = visuals.text_color();
@@ -1886,14 +1891,15 @@ impl Canvas {
         for s in strips {
             painter.rect_filled(s, 0.0, bg);
         }
-        // Displayed value <-> document coordinate.
-        let disp_y = |y_mm: f64| if self.y_up { bed_height - y_mm } else { y_mm };
-        // Horizontal rulers (top and bottom).
-        let (x0, x1) = (self.view.to_doc(origin, rect.left_top()).x / unit, self.view.to_doc(origin, rect.right_top()).x / unit);
+        // The values shown at two opposite corners (either way round on each axis).
+        let (xa, ya) = self.axes.to_machine(self.view.to_doc(origin, rect.left_top()));
+        let (xb, yb) = self.axes.to_machine(self.view.to_doc(origin, rect.right_bottom()));
+        // Horizontal rulers (top and bottom): ticks at displayed values.
+        let (lo, hi) = (xa.min(xb) / unit, xa.max(xb) / unit);
         for (i, strip) in strips[..2].iter().enumerate() {
-            let mut v = (x0 / minor).floor() * minor;
-            while v <= x1 {
-                let sx = self.view.to_screen(origin, Point::new(v * unit, 0.0)).x;
+            let mut v = (lo / minor).floor() * minor;
+            while v <= hi {
+                let sx = self.view.to_screen(origin, self.axes.to_design((v * unit, 0.0))).x;
                 let is_major = ((v / major).round() * major - v).abs() < minor * 0.01;
                 let len = if is_major { RULER_PX } else { RULER_PX * 0.35 };
                 let (a, b) = if i == 0 { (strip.bottom() - len, strip.bottom()) } else { (strip.top(), strip.top() + len) };
@@ -1905,14 +1911,12 @@ impl Canvas {
                 v += minor;
             }
         }
-        // Vertical rulers (left and right): ticks at displayed values.
-        let ya = disp_y(self.view.to_doc(origin, rect.left_top()).y) / unit;
-        let yb = disp_y(self.view.to_doc(origin, rect.left_bottom()).y) / unit;
-        let (lo, hi) = (ya.min(yb), ya.max(yb));
+        // Vertical rulers (left and right).
+        let (lo, hi) = (ya.min(yb) / unit, ya.max(yb) / unit);
         for (i, strip) in strips[2..].iter().enumerate() {
             let mut v = (lo / minor).floor() * minor;
             while v <= hi {
-                let sy = self.view.to_screen(origin, Point::new(0.0, disp_y(v * unit))).y;
+                let sy = self.view.to_screen(origin, self.axes.to_design((0.0, v * unit))).y;
                 let is_major = ((v / major).round() * major - v).abs() < minor * 0.01;
                 let len = if is_major { RULER_PX } else { RULER_PX * 0.35 };
                 let (a, b) = if i == 0 { (strip.right() - len, strip.right()) } else { (strip.left(), strip.left() + len) };

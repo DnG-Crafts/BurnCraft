@@ -407,8 +407,8 @@ impl BurnCraftApp {
                 egui::ScrollArea::vertical().id_salt("cuts-scroll").max_height(list_height).show(ui, |ui| match self.cuts_tab {
                     CutsTab::Layers => self.layers_panel(ui),
                     CutsTab::Move => {
-                        let (u, y_up) = (self.prefs.units, self.prefs.y_up);
-                        self.laser.move_panel(ui, bed, u, y_up);
+                        let (u, axes) = (self.prefs.units, self.display_axes());
+                        self.laser.move_panel(ui, bed, u, axes);
                     }
                     CutsTab::Console => self.laser.console_panel(ui),
                     CutsTab::Tips => self.tips_panel(ui),

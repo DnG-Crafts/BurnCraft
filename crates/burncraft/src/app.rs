@@ -13,6 +13,7 @@ use bc_doc::{Document, History, LayerMode, Shape, ShapeKind, TextStyle, CUT_LAYE
 use bc_geom::ops::BooleanOp;
 use bc_geom::{Affine, Point, Vec2};
 use bc_io::fonts::FontLibrary;
+use bc_job::OriginCorner;
 use eframe::egui::{self, Color32, Key};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -35,6 +36,27 @@ pub enum BoardTheme {
     Dark,
 }
 
+/// The corner of the bed that positions on screen are counted from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ZeroCorner {
+    /// The selected machine's origin.
+    #[default]
+    Machine,
+    BottomLeft,
+    TopLeft,
+}
+
+impl ZeroCorner {
+    /// The corner to use; `machine` is the selected machine's origin, if there is one.
+    pub fn corner(self, machine: Option<OriginCorner>) -> OriginCorner {
+        match self {
+            ZeroCorner::Machine => machine.unwrap_or(OriginCorner::BottomLeft),
+            ZeroCorner::BottomLeft => OriginCorner::BottomLeft,
+            ZeroCorner::TopLeft => OriginCorner::TopLeft,
+        }
+    }
+}
+
 /// Editor preferences, remembered between runs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,8 +75,8 @@ pub struct ViewPrefs {
     pub snap_to_objects: bool,
     pub grid_mm: f64,
     pub show_rulers: bool,
-    /// Show Y counted up from the bottom of the bed.
-    pub y_up: bool,
+    /// Where X and Y are counted from on screen.
+    pub zero_corner: ZeroCorner,
     /// Selection point used by the edit bar (0..9, row-major from the top-left; 4 = centre).
     pub anchor: usize,
     pub allow_move: bool,
@@ -76,7 +98,7 @@ impl Default for ViewPrefs {
             snap_to_objects: true,
             grid_mm: 10.0,
             show_rulers: true,
-            y_up: true,
+            zero_corner: ZeroCorner::Machine,
             anchor: 4,
             allow_move: true,
             allow_size: true,
@@ -155,6 +177,10 @@ pub struct BurnCraftApp {
     closing: bool,
     remote_settings: crate::remote::RemoteSettings,
     remote: Option<crate::remote::RemoteServer>,
+    /// Share to Device: the saved project being offered on the network, while its window is open.
+    device_share: Option<crate::share::DeviceShare>,
+    /// Share to Device: a project just saved, to start sharing on the next frame.
+    share_request: Option<PathBuf>,
     remote_error: Option<String>,
     /// When status and camera were last published (egui time, s).
     remote_published: f64,
@@ -264,6 +290,8 @@ impl BurnCraftApp {
             closing: false,
             remote_settings: cc.storage.and_then(|s| eframe::get_value(s, REMOTE_KEY)).unwrap_or_default(),
             remote: None,
+            device_share: None,
+            share_request: None,
             remote_error: None,
             remote_published: f64::NEG_INFINITY,
             remote_camera: f64::NEG_INFINITY,
@@ -498,6 +526,74 @@ impl BurnCraftApp {
                 self.file = Some(path);
             }
             Err(e) => self.error(format!("Could not save {}: {e}", path.display())),
+        }
+    }
+
+    /// Saves the project (asking where, the first time), then offers the saved file to a phone or tablet on
+    /// the same network: the window shows a QR code to scan.
+    pub(crate) fn share_to_device(&mut self) {
+        self.device_share = None;
+        self.save(false);
+        // Cancelled, or the save failed (which has already said why).
+        self.share_request = self.file.clone().filter(|_| !self.is_dirty());
+    }
+
+    /// The Share to Device window: the QR code and address, until it's closed or the time is up.
+    fn share_window(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.share_request.take() {
+            let started = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display())).and_then(|bytes| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::share::DeviceShare::start(&name, bytes, ctx.clone())
+            });
+            match started {
+                Ok(share) => self.device_share = Some(share),
+                Err(e) => self.error(e),
+            }
+        }
+        let Some(share) = &self.device_share else { return };
+        let Some(left) = share.time_left() else {
+            self.device_share = None;
+            self.status = "Share to Device: the file is no longer shared".into();
+            return;
+        };
+        let mut open = true;
+        let mut stop = false;
+        crate::dialogs::centered(ctx, "Share to Device").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(&share.name).strong());
+                ui.add_space(4.0);
+                share.qr_ui(ui, 260.0);
+                ui.add_space(4.0);
+                ui.label("Scan with a phone or tablet camera to download the project.");
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&share.url).small().monospace()).wrap());
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("Copy link").clicked() {
+                    ui.ctx().copy_text(share.url.clone());
+                }
+                let n = share.downloads();
+                ui.weak(match n {
+                    0 => "Not downloaded yet".to_string(),
+                    1 => "Downloaded once".to_string(),
+                    n => format!("Downloaded {n} times"),
+                });
+            });
+            ui.add_space(4.0);
+            ui.weak(format!(
+                "The phone or tablet must be on the same network as this PC. The file stays available for {} more minute(s), or until this window is closed. If it doesn't load, allow BurnCraft through the firewall on private networks.",
+                left.as_secs().div_ceil(60)
+            ));
+            ui.add_space(4.0);
+            stop = ui.button("Stop sharing").clicked();
+        });
+        // Repaint now and then for the countdown.
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        if !open || stop {
+            self.device_share = None;
         }
     }
 
@@ -1341,7 +1437,7 @@ impl BurnCraftApp {
         egui::MenuBar::new().ui(ui, |ui| {
             let mut bar = Vec::new();
             bar.push(ui.menu_button("File", |ui| {
-                for c in [New, Open, Save, SaveAs] {
+                for c in [New, Open, Save, SaveAs, ShareToDevice] {
                     self.command_item(ui, c);
                 }
                 ui.separator();
@@ -1612,10 +1708,12 @@ impl BurnCraftApp {
                     }
                 });
                 ui.end_row();
-                ui.label("Y axis");
+                ui.label("Count X and Y from");
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.prefs.y_up, true, "Up (origin bottom-left)");
-                    ui.radio_value(&mut self.prefs.y_up, false, "Down (origin top-left)");
+                    let z = &mut self.prefs.zero_corner;
+                    ui.radio_value(z, ZeroCorner::Machine, "Machine origin").on_hover_text("The Origin corner of the selected machine (Devices), so positions match the machine's own");
+                    ui.radio_value(z, ZeroCorner::BottomLeft, "Bottom left");
+                    ui.radio_value(z, ZeroCorner::TopLeft, "Top left");
                 });
                 ui.end_row();
                 ui.label("Grid spacing");
@@ -2337,7 +2435,8 @@ impl BurnCraftApp {
             let u = self.prefs.units;
             if let Some(p) = self.cursor {
                 let k = u.mm_per_unit();
-                ui.monospace(format!("x: {:.2}, y: {:.2} {}", p.x / k, self.display_y(p.y) / k, u.suffix().trim()));
+                let (x, y) = self.display_axes().to_machine(p);
+                ui.monospace(format!("x: {:.2}, y: {:.2} {}", x / k, y / k, u.suffix().trim()));
             }
             ui.separator();
             ui.label(&self.status);
@@ -2399,12 +2498,12 @@ impl eframe::App for BurnCraftApp {
         self.canvas.smart_guides = self.prefs.smart_guides;
         self.canvas.burn_preview = self.prefs.burn_preview;
         self.canvas.units = self.prefs.units;
-        self.canvas.y_up = self.prefs.y_up;
+        self.canvas.axes = self.display_axes();
         self.canvas.allow_move = self.prefs.allow_move;
         self.canvas.allow_size = self.prefs.allow_size;
         self.canvas.allow_rotate = self.prefs.allow_rotate;
         self.canvas.allow_shear = self.prefs.allow_shear;
-        self.canvas.machine_origin = Some(self.laser.machine(self.doc.bed_size).to_design((0.0, 0.0)));
+        self.canvas.machine_origin = self.laser.has_machine().then(|| self.laser.machine(self.doc.bed_size).to_design((0.0, 0.0)));
         // While Trace Image is open, its result shows on the design as it'll be made.
         self.refresh_builder();
         self.refresh_cut_order();
@@ -2459,6 +2558,7 @@ impl eframe::App for BurnCraftApp {
         self.cut_editor_window(&ctx);
         self.remove_layer_window(&ctx);
         self.settings_window(&ctx);
+        self.share_window(&ctx);
         self.laser.grbl_config_window(&ctx);
         if self.show_rotary {
             let mut open = true;

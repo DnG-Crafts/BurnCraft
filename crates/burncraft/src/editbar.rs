@@ -7,6 +7,7 @@ use crate::icons::{self, Icon};
 use crate::units::Units;
 use bc_doc::{edit, ShapeKind, TextAlign, TextStyle, TextVAlign};
 use bc_geom::{Affine, Point, Rect};
+use bc_job::MachineConfig;
 use eframe::egui;
 
 /// Height of the edit bar's row: two rows of fields in a framed group.
@@ -30,9 +31,12 @@ fn about(p: Point, t: Affine) -> Affine {
 }
 
 impl BurnCraftApp {
-    /// Converts a document Y to the displayed Y (counted up from the bed bottom when Y-up is on).
-    pub(crate) fn display_y(&self, y: f64) -> f64 {
-        if self.prefs.y_up { self.doc.bed_size.1 - y } else { y }
+    /// How positions are shown: `to_machine` turns a document point into the X and Y on screen
+    /// (counted from the corner set in Settings, usually the machine's origin), `to_design` back.
+    pub(crate) fn display_axes(&self) -> MachineConfig {
+        let bed = self.doc.bed_size;
+        let machine = self.laser.machine(bed);
+        MachineConfig { bed, origin: self.prefs.zero_corner.corner(self.laser.has_machine().then_some(machine.origin)), ..machine }
     }
 
     pub(crate) fn edit_bar(&mut self, ui: &mut egui::Ui) {
@@ -54,7 +58,8 @@ impl BurnCraftApp {
                 }
                 {
                     // Position.
-                    let (mut x, mut y) = (anchor.x, self.display_y(anchor.y));
+                    let axes = self.display_axes();
+                    let (mut x, mut y) = if enabled { axes.to_machine(anchor) } else { (0.0, 0.0) };
                     let mut moved = false;
                     egui::Grid::new("pos").num_columns(2).spacing([4.0, ROW_GAP]).show(ui, |ui| {
                         ui.label("XPos");
@@ -65,7 +70,7 @@ impl BurnCraftApp {
                         ui.end_row();
                     });
                     if moved {
-                        let to = Point::new(x, self.display_y(y));
+                        let to = axes.to_design((x, y));
                         self.checkpoint_merged("Move", now);
                         edit::translate(&mut self.doc, &self.selection, to - anchor);
                     }

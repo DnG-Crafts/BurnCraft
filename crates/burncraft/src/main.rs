@@ -24,6 +24,7 @@ mod pixscan;
 mod queue;
 mod recovery;
 mod remote;
+mod share;
 mod startup;
 
 /// Where crash reports go: next to the saved settings (%APPDATA%\BurnCraft\data on Windows).
